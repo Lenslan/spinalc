@@ -1,0 +1,43 @@
+@echo off
+setlocal EnableExtensions
+
+set BUILD_ID=@@BUILD_ID@@
+set /a PAYLOAD_OFFSET=@@PAYLOAD_OFFSET@@
+
+set "CACHE_ROOT=%LOCALAPPDATA%\spinalc"
+if defined SPINALC_CACHE_DIR set "CACHE_ROOT=%SPINALC_CACHE_DIR%"
+if "%CACHE_ROOT:~-1%"=="\" if not "%CACHE_ROOT:~-2%"==":\" set "CACHE_ROOT=%CACHE_ROOT:~0,-1%"
+set "RUNTIME_DIR=%CACHE_ROOT%\runtime\%BUILD_ID%"
+
+if exist "%RUNTIME_DIR%\.ready" goto :run
+
+set "SELF=%~f0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+    "$ErrorActionPreference='Stop';" ^
+    "Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
+    "$self=$env:SELF; $off=[int64]$env:PAYLOAD_OFFSET; $rt=$env:RUNTIME_DIR;" ^
+    "$rtRoot=Join-Path $env:CACHE_ROOT 'runtime';" ^
+    "[void][System.IO.Directory]::CreateDirectory($rtRoot);" ^
+    "$tmp=Join-Path $rtRoot ($env:BUILD_ID + '.tmp.' + $PID + '.' + [Guid]::NewGuid().ToString('N'));" ^
+    "[void][System.IO.Directory]::CreateDirectory($tmp);" ^
+    "try {" ^
+    "  $zip=Join-Path $tmp 'payload.zip';" ^
+    "  $fs=[System.IO.File]::OpenRead($self);" ^
+    "  try { $null=$fs.Seek($off, [System.IO.SeekOrigin]::Begin); $out=[System.IO.File]::Create($zip); try { $fs.CopyTo($out) } finally { $out.Dispose() } } finally { $fs.Dispose() };" ^
+    "  [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp);" ^
+    "  Remove-Item -LiteralPath $zip -Force;" ^
+    "  [System.IO.File]::WriteAllBytes((Join-Path $tmp '.ready'), [byte[]]@());" ^
+    "  try { [System.IO.Directory]::Move($tmp, $rt) } catch { if (-not (Test-Path -LiteralPath (Join-Path $rt '.ready'))) { throw } }" ^
+    "} finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }"
+if %ERRORLEVEL% neq 0 goto :extract_failed
+if not exist "%RUNTIME_DIR%\.ready" goto :extract_failed
+goto :run
+
+:extract_failed
+echo spinalc: failed to extract embedded runtime. 1>&2
+endlocal & exit /b 1
+
+:run
+"%RUNTIME_DIR%\jre\bin\java.exe" "-Dspinalc.home=%RUNTIME_DIR%" "-Dspinalc.cache=%CACHE_ROOT%" -jar "%RUNTIME_DIR%\runner\spinalc-runner.jar" %*
+set "RC=%ERRORLEVEL%"
+endlocal & exit /b %RC%

@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+
+BUILD_ID="@@BUILD_ID@@"
+PAYLOAD_OFFSET=@@PAYLOAD_OFFSET@@
+
+CACHE_ROOT="${SPINALC_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/spinalc}"
+RUNTIME_DIR="$CACHE_ROOT/runtime/$BUILD_ID"
+
+if [ ! -f "$RUNTIME_DIR/.ready" ]; then
+    SELF="$0"
+    if [ ! -f "$SELF" ]; then
+        case "$SELF" in
+            */*) ;;
+            *) SELF="$(command -v "$SELF")" ;;
+        esac
+    fi
+    mkdir -p "$CACHE_ROOT/runtime"
+    TMP_DIR="$CACHE_ROOT/runtime/$BUILD_ID.tmp.$$"
+    rm -rf "$TMP_DIR"
+    mkdir -p "$TMP_DIR"
+    trap 'rm -rf "$TMP_DIR"' EXIT
+    trap 'rm -rf "$TMP_DIR"; exit 130' INT
+    trap 'rm -rf "$TMP_DIR"; exit 143' TERM
+
+    OFFSET_PLUS_1=$((PAYLOAD_OFFSET + 1))
+    tail -c +"$OFFSET_PLUS_1" "$SELF" | tar -xz -C "$TMP_DIR"
+    touch "$TMP_DIR/.ready"
+
+    if [ ! -f "$RUNTIME_DIR/.ready" ]; then
+        if mv "$TMP_DIR" "$RUNTIME_DIR" 2>/dev/null; then
+            if [ -d "$RUNTIME_DIR/$BUILD_ID.tmp.$$" ]; then
+                rm -rf "$RUNTIME_DIR/$BUILD_ID.tmp.$$"
+            fi
+            trap - EXIT INT TERM
+        else
+            rm -rf "$TMP_DIR"
+            trap - EXIT INT TERM
+        fi
+    else
+        rm -rf "$TMP_DIR"
+        trap - EXIT INT TERM
+    fi
+
+    if [ ! -f "$RUNTIME_DIR/.ready" ]; then
+        echo "spinalc: failed to initialize runtime cache at $RUNTIME_DIR" >&2
+        exit 1
+    fi
+fi
+
+exec "$RUNTIME_DIR/jre/bin/java" \
+    "-Dspinalc.home=$RUNTIME_DIR" \
+    "-Dspinalc.cache=$CACHE_ROOT" \
+    -jar "$RUNTIME_DIR/runner/spinalc-runner.jar" "$@"
+exit $?
